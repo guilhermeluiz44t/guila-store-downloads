@@ -24,8 +24,8 @@ Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{group}\Relay"; Filename: "{app}\Open-Relay.cmd"; WorkingDir: "{app}"
 
 [UninstallRun]
-Filename: "{autopf}\RelayCamera\relay-camera.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveRelayCameraForUser"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -File ""{app}\install.ps1"" -Uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallRelayCameraProvider"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$camera = '{autopf}\RelayCamera\relay-camera.exe'; if (Test-Path -LiteralPath $camera) {{ $p = Start-Process -FilePath $camera -ArgumentList '--remove' -WindowStyle Hidden -PassThru; if (!$p.WaitForExit(10000)) {{ Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveRelayCameraForUser"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File ""{app}\install.ps1"" -Uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallRelayCameraProvider"
 
 [Code]
 function InitializeSetup(): Boolean;
@@ -46,7 +46,7 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -File "' + ExpandConstant('{app}\install.ps1') + '"',
+    '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\install.ps1') + '"',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
     RaiseException('Unable to start the Relay Camera setup.');
   if ExitCode <> 0 then

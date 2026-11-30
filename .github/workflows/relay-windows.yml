@@ -69,11 +69,18 @@ jobs:
           $com = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{3F09A01B-106E-4D2B-94D0-75A1952EC89E}\InprocServer32'
           $server = $null
           try {
-            $setup = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $setupLog + '"') -Wait -PassThru
+            Write-Output 'Running the EXE installer.'
+            $setup = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $setupLog + '"') -PassThru
+            if (!$setup.WaitForExit(55000)) {
+              Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue
+              if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 60 }
+              throw 'Relay setup did not exit in 55 seconds.'
+            }
             if ($setup.ExitCode -ne 0) {
               Get-Content -LiteralPath $setupLog -Tail 60
               throw "Relay setup failed with exit code $($setup.ExitCode)."
             }
+            Write-Output 'Verifying the installed camera provider and app.'
             $provider = (Get-Item -Path $com).GetValue('')
             if (!$provider -or !(Test-Path -LiteralPath $provider -PathType Leaf)) { throw 'Relay Camera provider was not registered by setup.' }
             $server = Start-Process -FilePath (Join-Path $installedApp 'node.exe') -ArgumentList 'desktop.mjs --no-open' -WorkingDirectory $installedApp -PassThru
@@ -86,7 +93,12 @@ jobs:
           } finally {
             if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
             if (Test-Path -LiteralPath $uninstaller) {
-              $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+              Write-Output 'Running the uninstaller.'
+              $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+              if (!$removed.WaitForExit(45000)) {
+                Stop-Process -Id $removed.Id -Force -ErrorAction SilentlyContinue
+                throw 'Relay uninstall did not exit in 45 seconds.'
+              }
               if ($removed.ExitCode -ne 0 -or (Test-Path -LiteralPath $com)) { throw 'Relay setup did not uninstall the virtual camera.' }
             }
           }
@@ -122,7 +134,7 @@ jobs:
           fi
           installer=${installers[0]}
           sha256sum -c "$installer.sha256"
-          gh release create "relay-win-exe-${SOURCE_SHA:0:8}" \
+          gh release create "relay-win-exe-${SOURCE_SHA:0:8}-${GITHUB_SHA:0:8}" \
             "$installer" "$installer.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Relay para Windows 11 x64 (instalador EXE)" \

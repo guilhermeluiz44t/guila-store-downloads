@@ -24,6 +24,10 @@ jobs:
           if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Provide a full Git commit SHA.' }
       - uses: actions/checkout@v4
         with:
+          path: distribution
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           repository: guilhermeluiz44t/relay
           ref: ${{ inputs.revision }}
           ssh-key: ${{ secrets.SOURCE_RELAY_KEY }}
@@ -51,30 +55,49 @@ jobs:
           $smoke = Join-Path $env:RUNNER_TEMP 'relay-smoke'
           Expand-Archive -LiteralPath $zip -DestinationPath $smoke
           $app = Join-Path $smoke 'Relay'
-          $install = Join-Path $app 'install.ps1'
+          $version = node -p 'require("./package.json").version'
+          if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Relay version.' }
+          $basename = "Relay-$version-Windows-x64-Setup"
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $recipe = Join-Path $env:GITHUB_WORKSPACE 'distribution\.github\packaging\relay.iss'
+          & $compiler "/DAppVersion=$version" "/DPayloadDir=$app" "/O$env:RUNNER_TEMP" "/F$basename" $recipe
+          $installer = Join-Path $env:RUNNER_TEMP "$basename.exe"
+          if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Relay installer was not generated.' }
+          $setupLog = Join-Path $env:RUNNER_TEMP 'relay-setup.log'
+          $installedApp = Join-Path $env:ProgramFiles 'Relay'
+          $uninstaller = Join-Path $installedApp 'unins000.exe'
+          $com = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{3F09A01B-106E-4D2B-94D0-75A1952EC89E}\InprocServer32'
+          $server = $null
           try {
-            & $install
-            $com = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{3F09A01B-106E-4D2B-94D0-75A1952EC89E}\InprocServer32'
+            $setup = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + $setupLog + '"') -Wait -PassThru
+            if ($setup.ExitCode -ne 0) {
+              Get-Content -LiteralPath $setupLog -Tail 60
+              throw "Relay setup failed with exit code $($setup.ExitCode)."
+            }
             $provider = (Get-Item -Path $com).GetValue('')
-            if (!$provider -or !(Test-Path -LiteralPath $provider -PathType Leaf)) { throw 'Relay Camera provider was not registered.' }
-          } finally { & $install -Uninstall }
-          $server = Start-Process -FilePath (Join-Path $app 'node.exe') -ArgumentList 'desktop.mjs --no-open' -WorkingDirectory $app -PassThru
-          try {
+            if (!$provider -or !(Test-Path -LiteralPath $provider -PathType Leaf)) { throw 'Relay Camera provider was not registered by setup.' }
+            $server = Start-Process -FilePath (Join-Path $installedApp 'node.exe') -ArgumentList 'desktop.mjs --no-open' -WorkingDirectory $installedApp -PassThru
             $response = $null
             for ($i=0; $i -lt 15 -and !$response; $i++) {
               Start-Sleep -Milliseconds 350
               $response = try { Invoke-WebRequest 'http://127.0.0.1:5194/' -UseBasicParsing -TimeoutSec 2 } catch { $null }
             }
-            if (!$response -or $response.Content -notmatch '<title>Relay</title>') { throw 'Packaged Relay could not start.' }
-          } finally { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-          $digest = (Get-FileHash $zip).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'Relay-Windows11-x64.sha256'), "${digest}  Relay-Windows11-x64.zip`n")
+            if (!$response -or $response.Content -notmatch '<title>Relay</title>') { throw 'Installed Relay could not start.' }
+          } finally {
+            if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $uninstaller) {
+              $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+              if ($removed.ExitCode -ne 0 -or (Test-Path -LiteralPath $com)) { throw 'Relay setup did not uninstall the virtual camera.' }
+            }
+          }
+          $digest = (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$installer.sha256", "${digest}  $basename.exe`n")
       - uses: actions/upload-artifact@v4
         with:
-          name: relay-windows-x64
+          name: relay-windows-installer-x64
           path: |
-            ${{ runner.temp }}/Relay-Windows11-x64.zip
-            ${{ runner.temp }}/Relay-Windows11-x64.sha256
+            ${{ runner.temp }}/Relay-*-Windows-x64-Setup.exe
+            ${{ runner.temp }}/Relay-*-Windows-x64-Setup.exe.sha256
           if-no-files-found: error
           retention-days: 3
   release:
@@ -85,15 +108,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: relay-windows-x64
+          name: relay-windows-installer-x64
       - name: Publish experimental Windows download
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ inputs.revision }}
         run: |
-          sha256sum -c Relay-Windows11-x64.sha256
-          gh release create "relay-win-preview-${SOURCE_SHA:0:8}" \
-            Relay-Windows11-x64.zip Relay-Windows11-x64.sha256 \
+          shopt -s nullglob
+          installers=(Relay-*-Windows-x64-Setup.exe)
+          if [[ ${#installers[@]} -ne 1 ]]; then
+            echo 'Expected exactly one Relay installer.'
+            exit 1
+          fi
+          installer=${installers[0]}
+          sha256sum -c "$installer.sha256"
+          gh release create "relay-win-exe-${SOURCE_SHA:0:8}" \
+            "$installer" "$installer.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Relay Camera para Windows 11 x64 (experimental)" \
-            --notes "Pacote compilado e iniciado no Windows. A integração com webcam física, Zoom e Meet ainda precisa de validação."
+            --title "Relay para Windows 11 x64 (instalador EXE)" \
+            --notes "Instalador verificado no Windows. A câmera virtual é experimental e precisa de validação física no Zoom e no Meet."
